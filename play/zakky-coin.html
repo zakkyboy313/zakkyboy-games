@@ -1,0 +1,491 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ZAKKY COIN</title>
+</head>
+<body>
+<canvas id="c" width="128" height="64"></canvas>
+<script>
+// Browser version of zakky_coin.ino. Same rules, numbers and drawing as the ESP32 game:
+// 30 fps, 4 physics steps of 1/120 s per frame, 1-bit 128x64 screen.
+const W=128,H=64,FRAME=1000/30,SUB=4,DT=1/120;
+const SIZE1=9,GAP1=20,AT2=50,SIZE2=7,GAP2=18,AT3=100,SIZE3=5,GAP3=16,TURN_FR=48,RIPPLE=6,HIT=0;
+const GRAVITY=108,THRUST=216,MAX_VY=36,ACCEL=108,PX=8,PW=7,PH=5;
+const LIMIT0=.95,LIMIT1=.95,MAX_H=47,CORNER=2.5,SPD0=50,SPD1=140,RAMP=150,SPD_EASE=12;
+const LIVES=3,MISSES=1,GRACE=2;
+const TITLE_T=.5,PULSE=.5,IN_TIME=.8,IN_GAP=.18,FLY_SPD=170,FLY_GAP=.18,FLY_RISE=31,FLY_GROW=.5,FLY_TX=.1,FLY_TY=.2;
+const POP_GAP=.04,DIE_MOVE=1.1,DIE_SHAKE=4,DIE_BOOM=1.2,LOCK=1.5,P_COUNT=10,P_SPEED=40,P_GRAV=60,P_BIG=30;
+const SPILL_R=10,SPILL_GROW=.6,SPILL_SPD=110,SPILL_GRAV=260,SPILL_GAP=.01,SPILL_CAP=300;
+const MAX_COINS=28,MAX_FX=12,MAX_PARTS=120,MAX_SPILL=96,MAX_QUEUE=8;
+const MENU_R=(SIZE1-1)/2,MENU_GAP=Math.max(SIZE1+3,10),MENU_N=Math.floor((W-1+MENU_GAP-1)/MENU_GAP);
+const BOOT_T=(MENU_N-1)*IN_GAP+IN_TIME,CX=Math.floor((W-PW)/2),CY=Math.floor((H-PH)/2);
+const BOOT=0,TITLE=1,INTRO=2,PLAY=3,DYING=4,DEAD=5;
+const NONE=0,LIVE=1,CAUGHT=2,MISSED=3;
+const WAVE=0,ZIG=1,RAMPK=2,HOLD=3;
+const FONT={A:'25755',B:'65656',C:'34443',D:'65556',E:'74647',F:'74644',G:'34553',H:'55755',I:'72227',J:'71152',K:'55655',L:'44447',M:'57755',N:'57775',O:'25552',P:'65644',Q:'25563',R:'65655',S:'34216',T:'72222',U:'55552',V:'55522',W:'55775',X:'55255',Y:'55222',Z:'71247',
+0:'25552',1:'26227',2:'61247',3:'61216',4:'55711',5:'74616',6:'24652',7:'71222',8:'25252',9:'25312',' ':'00000',':':'02020','-':'00700','!':'22202','.':'00002','+':'02720'};
+
+const ctx=document.getElementById('c').getContext('2d');
+const abs=Math.abs,min=Math.min,max=Math.max,sin=Math.sin,cos=Math.cos,PI=Math.PI,fl=Math.floor;
+const lerp=(a,b,t)=>a+(b-a)*t,rnd=(a,b)=>a+Math.random()*(b-a),rint=(a,b)=>a+fl(Math.random()*(b-a+1)),round=v=>fl(v+.5);
+const store={get(){try{return +localStorage.getItem('zakkycoin_best')||0;}catch(_){return 0;}},set(v){try{localStorage.setItem('zakkycoin_best',v);}catch(_){}}};
+
+const coins=Array.from({length:MAX_COINS},()=>({x:0,y:0,pop:0,seq:0,r:0,state:NONE}));
+const fx=Array.from({length:MAX_FX},()=>({active:false}));
+const parts=Array.from({length:MAX_PARTS},()=>({active:false}));
+const spill=Array.from({length:MAX_SPILL},()=>({active:false}));
+let spillLeft=0,spillT=0;
+let queue=[],seg=null,segI=0,lastSet=-1,genY=0,lastX=0,yMin=0,yMax=0,coinSeq=0;
+let state=BOOT,ticks=0,bob=0,bootT=0,introT=0,dieT=0,dieY=0,py=0,vy=0,spd=0;
+let grace=0,flash=0,pulse=0,lock=0,deadExp=-1,score=0,streak=0,bestStreak=0,lives=0,misses=0,best=store.get();
+let newBest=false,held=false,down=false,tapped=false,pressed=false;
+
+const diffAt=s=>min(1,s/RAMP),spdAt=s=>lerp(SPD0,SPD1,diffAt(s));
+const sizeAt=n=>n>=AT3?SIZE3:n>=AT2?SIZE2:SIZE1,gapAt=n=>n>=AT3?GAP3:n>=AT2?GAP2:GAP1;
+
+// ---- drawing ----
+const box=(x,y,w,h)=>ctx.fillRect(x,y,w,h),pset=(x,y)=>ctx.fillRect(x,y,1,1);
+function rect(x,y,w,h){box(x,y,w,1);box(x,y+h-1,w,1);box(x,y,1,h);box(x+w-1,y,1,h);}
+const glyph=(c,r)=>+(FONT[c]||FONT[' '])[r];
+function textC(t,y,sx=1,sy=1){
+  let x=Math.trunc((W-(t.length*4-1)*sx)/2);
+  for(const ch of t){
+    for(let r=0;r<5;r++)for(let c=0;c<3;c++)if(glyph(ch,r)&(4>>c))box(x+c*sx,y+r*sy,sx,sy);
+    x+=4*sx;
+  }
+}
+function drawScore(){
+  const s='S'+score;let h=5;
+  if(pulse>0)h=5+round(5*sin(PI*(1-pulse/PULSE)));
+  const w=fl((s.length*4-1)*h/5);
+  for(let j=0;j<h;j++)for(let i=0;i<w;i++){
+    const sx=fl(i*5/h),sy=fl(j*5/h),c=sx%4;
+    if(c<3&&(glyph(s[sx>>2],sy)&(4>>c)))pset(1+i,1+j);
+  }
+}
+const rowHW=[];
+for(let r=0;r<=SPILL_R;r++){
+  rowHW[r]=Array(SPILL_R+1).fill(0);
+  let x=0,y=r,d=3-2*r;
+  while(y>=x){
+    if(x>rowHW[r][y])rowHW[r][y]=x;
+    if(y>rowHW[r][x])rowHW[r][x]=y;
+    if(d<0)d+=4*x+6;else{d+=4*(x-y)+10;y--;}
+    x++;
+  }
+}
+const coinHW=(r,y,w)=>abs(y)>r?-1:round(rowHW[r][abs(y)]*w/r);
+function drawCoin(cx,cy,f,r){
+  const w=abs(r-f%(2*r)),white=f>r&&f<3*r;
+  for(let y=-r;y<=r;y++){
+    const e=coinHW(r,y,w),in2=min(coinHW(r,y-1,w),coinHW(r,y+1,w));
+    for(let x=-e;x<=e;x++)if(white||abs(x)===e||abs(x)>in2)pset(cx+x,cy+y);
+  }
+}
+// Same coin, but it hides whatever is behind it and has a 1 px black edge.
+function hline(x0,x1,y,c){if(x1>=x0){ctx.fillStyle=c;box(x0,y,x1-x0+1,1);}}
+function drawSolidCoin(cx,cy,f,r){
+  const w=abs(r-f%(2*r)),white=f>r&&f<3*r;
+  for(let y=-r-1;y<=r+1;y++){
+    const e=coinHW(r,y,w),up=coinHW(r,y-1,w),dn=coinHW(r,y+1,w),o=max(abs(y)>r?e:e+1,up,dn);
+    hline(cx-o,cx+o,cy+y,'#000');
+    if(abs(y)>r)continue;
+    hline(cx-e,cx+e,cy+y,'#fff');
+    if(white)continue;
+    const i=min(up,dn,e-1);
+    if(i>=0)hline(cx-i,cx+i,cy+y,'#000');
+  }
+  ctx.fillStyle='#fff';
+}
+function spinPlay(seq,r){
+  const n=4*r,hold=max(1,round(TURN_FR/n)),frame=fl(ticks/SUB);
+  return fl((frame%(hold*n))/hold+((seq*RIPPLE)%100)*n/100+.0001)%n;
+}
+function spinMenu(i,r){
+  const turn=TURN_FR*SUB;let a=(ticks%turn)/turn+i*RIPPLE/100;a-=fl(a);
+  return fl(a*4*r+.0001)%(4*r);
+}
+
+// ---- menu coins ----
+function menuCoin(i,t){
+  const u=max(0,t-i*FLY_GAP),amp=min(2.5,(13-SIZE1)/2);
+  return{x:max(MENU_R+1,4)+i*MENU_GAP+FLY_SPD*(u-FLY_TX*(1-Math.exp(-u/FLY_TX))),
+    y:40+sin(i*.75-bob)*amp-FLY_RISE*(1-Math.exp(-u/FLY_TY)),
+    r:min(6,MENU_R+fl(min(u/FLY_GROW,1)*(6-MENU_R)))};
+}
+function bootCoin(i,t){
+  const q=1-max(0,min(1,(t-(MENU_N-1-i)*IN_GAP)/IN_TIME)),m=menuCoin(i,0);
+  m.x-=(m.x+8)*q*q;m.y-=FLY_RISE*Math.pow(q,1.5);m.r=round(MENU_R+(6-MENU_R)*q);
+  return m;
+}
+function menuGone(){
+  for(let i=0;i<MENU_N;i++){const m=menuCoin(i,introT-TITLE_T);if(m.x-m.r<W)return false;}
+  return true;
+}
+
+// ---- effects ----
+function addFx(x,y,r,n,life){const e=fx.find(e=>!e.active);if(e)Object.assign(e,{x,y,r,n,life,age:0,active:true});}
+function burst(x,y,r,baseV,life){
+  let left=P_COUNT;
+  for(const p of parts){
+    if(!left)break;
+    if(p.active)continue;
+    const a=rnd(0,2*PI),d=rnd(0,r),v=P_SPEED*rnd(.25,1);
+    Object.assign(p,{x:x+cos(a)*d,y:y+sin(a)*d,vx:baseV+cos(a)*v,vy:sin(a)*v,big:Math.random()*100<P_BIG,age:0,life:life*rnd(.6,1),active:true});
+    left--;
+  }
+}
+function tickEffects(){
+  for(const e of fx)if(e.active&&(e.age+=DT)>=e.life)e.active=false;
+  for(const p of parts){
+    if(!p.active)continue;
+    p.vy+=P_GRAV*DT;p.x+=p.vx*DT;p.y+=p.vy*DT;p.age+=DT;
+    if(p.age>=p.life||p.x<-2||p.y>H)p.active=false;
+  }
+}
+function drawFx(){
+  for(const e of fx){
+    if(!e.active)continue;
+    const r=2+e.age/e.life*e.r;
+    for(let k=0;k<e.n;k++){const a=k/e.n*2*PI;pset(round(e.x+cos(a)*r),round(e.y+sin(a)*r));}
+    if(e.age<.17)box(round(e.x)-1,round(e.y)-1,3,3);
+  }
+}
+function drawParts(){for(const p of parts)if(p.active){const n=p.big&&p.age<p.life*.4?2:1;box(round(p.x),round(p.y),n,n);}}
+
+// Every coin collected this run bursts from the centre, growing as if it flies
+// at the camera, then drops under gravity.
+function emitSpill(){
+  if(spillLeft<=0)return;
+  const c=spill.find(c=>!c.active);
+  if(!c)return;
+  const a=rnd(0,2*PI),v=SPILL_SPD*rnd(.35,1);
+  Object.assign(c,{x:CX+PW/2,y:CY+PH/2,vx:cos(a)*v,vy:sin(a)*v-SPILL_SPD*.45,age:0,turn:Math.random(),spin:rnd(.8,1.8),r:2,active:true});
+  spillLeft--;
+}
+function startSpill(){spillLeft=min(score,SPILL_CAP);spillT=0;for(let i=0;i<12;i++)emitSpill();}
+function clearSpill(){spillLeft=0;for(const c of spill)c.active=false;}
+function tickSpill(){
+  if(spillLeft>0){spillT+=DT;while(spillT>=SPILL_GAP){spillT-=SPILL_GAP;emitSpill();}}
+  for(const c of spill){
+    if(!c.active)continue;
+    c.vy+=SPILL_GRAV*DT;c.x+=c.vx*DT;c.y+=c.vy*DT;c.age+=DT;
+    c.turn+=c.spin*DT;if(c.turn>=1)c.turn-=1;
+    c.r=2+fl(min(1,c.age/SPILL_GROW)*(SPILL_R-2));
+    if(c.y-c.r>H||c.x+c.r<0||c.x-c.r>=W)c.active=false;
+  }
+}
+function drawSpill(){        // small (far) first, big (near) on top
+  for(let r=2;r<=SPILL_R;r++)for(const c of spill)
+    if(c.active&&c.r===r)drawSolidCoin(round(c.x),round(c.y),fl(c.turn*4*r)%(4*r),r);
+}
+
+// ---- line generator ----
+const nextNum=()=>score+coins.filter(c=>c.state===LIVE).length;
+function setRange(n){
+  let m=SIZE3;
+  if(n<AT3)m=max(m,SIZE2);
+  if(n<AT2)m=max(m,SIZE1);
+  yMin=9+(m-1)/2;yMax=60-(m-1)/2;
+}
+function duration(kind,D,k){
+  const V=k*MAX_VY,A=k*ACCEL;
+  if(kind===WAVE)return max(PI*D/(2*V),PI*Math.sqrt(D/(2*A)));
+  if(kind===ZIG)return D/min(V,Math.sqrt(2*ACCEL*CORNER));
+  return D>=V*V/A?D/V+V/A:2*Math.sqrt(D/A);
+}
+function push(kind,y1,k,n){if(queue.length<MAX_QUEUE)queue.push({kind,y1,k,n});}
+function startSeg(){
+  const q=queue.shift();
+  seg={kind:q.kind,y0:genY,y1:q.y1,n:q.n,f:.5};segI=0;
+  if(seg.kind===HOLD)return;
+  const k=q.k,D=abs(seg.y1-genY),t=duration(seg.kind,D,k),ahead=nextNum();
+  let gap=gapAt(ahead),n=1;
+  while(n<60&&n*gap<t*max(spd,spdAt(ahead+n))){n++;gap=min(gap,gapAt(ahead+n));}
+  seg.n=n;
+  if(seg.kind===RAMPK){const V=k*MAX_VY,A=k*ACCEL;seg.f=D>=V*V/A?(V/A)/t:.5;}
+}
+function evalSeg(i){
+  if(seg.kind===HOLD)return seg.y0;
+  const u=i/seg.n;let p;
+  if(seg.kind===WAVE)p=(1-cos(PI*u))/2;
+  else if(seg.kind===ZIG)p=u;
+  else{
+    const f=seg.f,m=1/(1-f);
+    if(u<f)p=m*u*u/(2*f);
+    else if(u>1-f)p=1-m*(1-u)*(1-u)/(2*f);
+    else p=m*(u-f/2);
+  }
+  return seg.y0+(seg.y1-seg.y0)*p;
+}
+function pickDir(y,minD){
+  const up=y-yMin,dn=yMax-y;
+  if(up<minD)return 1;
+  if(dn<minD)return -1;
+  return Math.random()*(up+dn)<dn?1:-1;
+}
+const room=(y,dir)=>min(MAX_H,dir>0?yMax-y:y-yMin);
+const pickD=(y,dir,a,b)=>rnd(a,max(a,min(b,room(y,dir))));
+function pickSet(){
+  setRange(nextNum());
+  const d=diffAt(score),k=lerp(LIMIT0,LIMIT1,d),w=[5,d<.08?0:1+3*d,2.5,1];
+  if(lastSet>=0)w[lastSet]*=lastSet===HOLD?0:.5;
+  let r=Math.random()*(w[0]+w[1]+w[2]+w[3]),set=0;
+  while(set<3){r-=w[set];if(r<0)break;set++;}
+  lastSet=set;
+  let y=genY;
+  if(set===HOLD){push(HOLD,y,k,rint(3,6));return;}
+  if(set===RAMPK){
+    const minD=min(16,MAX_H),dir=pickDir(y,minD),steps=rint(1,3);
+    for(let i=0;i<steps;i++){
+      const m=room(y,dir);
+      if(m<10)break;
+      y+=dir*(steps===1?rnd(min(minD,m),m):rnd(10,min(18,m)));
+      push(RAMPK,y,k,0);push(HOLD,y,k,rint(2,3));
+    }
+    if(!queue.length)push(HOLD,y,k,2);
+    return;
+  }
+  let minD,maxD,count;
+  if(set===ZIG){minD=max(12,4*CORNER);maxD=lerp(20,32,d);count=rint(3,6);}
+  else{minD=lerp(16,10,d);maxD=47;count=rint(2,5);}
+  minD=min(minD,MAX_H);
+  let dir=pickDir(y,minD);const steady=Math.random()<.6;
+  let D=pickD(y,dir,minD,maxD);
+  for(let i=0;i<count;i++){
+    y+=dir*D;dir=-dir;push(set,y,k,0);
+    if(!steady)D=pickD(y,dir,minD,maxD);
+  }
+}
+function nextY(){
+  while(!seg||segI>=seg.n){
+    if(seg)genY=seg.y1;
+    if(!queue.length)pickSet();
+    startSeg();
+  }
+  return evalSeg(++segI);
+}
+function resetLine(firstX,y){
+  for(const c of coins)c.state=NONE;
+  queue=[];seg=null;segI=0;lastSet=-1;
+  setRange(score);
+  genY=max(yMin,min(yMax,y));
+  push(HOLD,genY,0,5);
+  lastX=firstX-gapAt(score);
+}
+function spawnCoins(){
+  for(;;){
+    const n=nextNum(),gap=gapAt(n),size=sizeAt(n);
+    if(lastX+gap>=W+size)return;
+    const c=coins.find(c=>c.state===NONE);
+    if(!c)return;
+    const y=nextY();
+    lastX+=gap;
+    Object.assign(c,{x:lastX,y,pop:0,r:(size-1)/2,seq:coinSeq++,state:LIVE});
+  }
+}
+
+// ---- game flow ----
+function initGame(){
+  py=30;vy=0;score=0;streak=0;bestStreak=0;lives=LIVES;misses=0;grace=0;flash=0;pulse=0;newBest=false;
+  spd=spdAt(0);
+  for(const e of fx)e.active=false;
+  for(const p of parts)p.active=false;
+  clearSpill();
+  resetLine(W+sizeAt(0)-1,32);
+  state=PLAY;
+}
+function die(){
+  if(score>best){best=score;newBest=true;store.set(best);}
+  dieT=0;dieY=py;grace=0;pulse=0;deadExp=-1;state=DYING;
+  for(const c of coins)if(c.state!==LIVE||c.x-c.r>=W)c.state=NONE;
+  coins.filter(c=>c.state===LIVE).sort((a,b)=>a.x-b.x).forEach((c,i)=>{c.pop=i*POP_GAP;});
+}
+function tickExplosions(){
+  if(lock>0)lock-=DT;
+  if(deadExp>=0){
+    deadExp-=DT;
+    if(deadExp<=0){addFx(CX+PW/2+rnd(-10,10),CY+PH/2+rnd(-8,8),10,8,.6);deadExp=rnd(.1,.25);}
+  }
+  if(lock<=.3)deadExp=-1;
+}
+function updateDying(){
+  const was=dieT;
+  dieT+=DT;
+  if(flash>0)flash-=DT;
+  for(const c of coins)if(c.state===LIVE&&dieT>=c.pop){c.state=NONE;burst(c.x,c.y,c.r,0,.5);}
+  if(was<DIE_MOVE&&dieT>=DIE_MOVE){addFx(CX+PW/2,CY+PH/2,10,12,.87);lock=LOCK;deadExp=0;startSpill();}
+  if(dieT>=DIE_MOVE){
+    if(spillLeft>0&&lock<.5)lock=.5;      // keep exploding until the last coin is out
+    tickExplosions();
+    if(dieT>=DIE_MOVE+DIE_BOOM&&spillLeft<=0)state=DEAD;
+  }
+}
+function onCatch(c){
+  c.state=CAUGHT;score++;streak++;misses=0;grace=0;
+  bestStreak=max(bestStreak,streak);
+  if(score%100===0)pulse=PULSE;
+  burst(c.x,c.y,c.r,-spd,1.5);
+}
+function onMiss(c){
+  c.state=MISSED;streak=0;
+  if(grace>0)return;
+  if(++misses>=MISSES){misses=0;lives--;flash=.27;grace=GRACE;if(lives<=0)die();}
+}
+function updatePlay(){
+  vy=max(-MAX_VY,min(MAX_VY,vy+(GRAVITY-(held?THRUST:0))*DT));
+  py+=vy*DT;
+  if(py<=1){py=1;if(vy<0)vy=0;}
+  if(py>=H-PH-1){py=H-PH-1;if(vy>0)vy=0;}
+  spd=min(max(spd,spdAt(score)),spd+SPD_EASE*DT);
+  const dx=spd*DT,sx=PX+PW/2;
+  lastX-=dx;
+  for(const c of coins){
+    if(c.state===NONE)continue;
+    c.x-=dx;
+    if(c.x<-40){c.state=NONE;continue;}
+    if(c.state!==LIVE)continue;
+    const size=2*c.r+1,rx=(PW+size)/2+HIT,ry=(PH+size)/2+HIT;
+    if(abs(c.x-sx)<rx&&abs(c.y-(py+PH/2))<ry)onCatch(c);
+    else if(c.x<sx-rx){onMiss(c);if(state!==PLAY)return;}
+  }
+  spawnCoins();
+  if(grace>0)grace-=DT;
+  if(flash>0)flash-=DT;
+  if(pulse>0)pulse-=DT;
+}
+function update(){
+  ticks++;
+  tickEffects();
+  tickSpill();
+  if(pressed){
+    pressed=false;
+    if(state===BOOT)state=TITLE;
+    else if(state===TITLE){state=INTRO;introT=0;}
+    else if(state===DEAD&&lock<=0){state=TITLE;clearSpill();}
+  }
+  if(state===BOOT){bootT+=DT;if(bootT>=BOOT_T+TITLE_T)state=TITLE;}
+  else if(state===INTRO){introT+=DT;if(menuGone())initGame();}
+  else if(state===PLAY)updatePlay();
+  else if(state===DYING)updateDying();
+  else if(state===DEAD)tickExplosions();
+}
+
+// ---- screens ----
+const hash=(f,k)=>{const v=sin(f*k)*43758.5;return v-fl(v);};
+function drawDyingShip(){
+  if(dieT>=DIE_MOVE)return;
+  const p=dieT/DIE_MOVE,e=p*p*(3-2*p),f=fl(dieT*30),a=DIE_SHAKE*(.35+.65*p);
+  const sx=(f&1?1:-1)*a*(.5+.5*hash(f,12.9898)),sy=(hash(f,78.233)*2-1)*a;
+  box(round(lerp(PX,CX,e)+sx),round(lerp(dieY,CY,e)+sy),PW,PH);
+}
+function drawMenu(){
+  const boot=state===BOOT,t=state===INTRO?introT:0;
+  const off=boot?max(0,1-(bootT-BOOT_T)/TITLE_T):min(1,t/TITLE_T);
+  if(off<1)textC('ZAKKY COIN',3-round(off*off*36),3,6);
+  for(let i=0;i<MENU_N;i++){
+    const m=boot?bootCoin(i,bootT):menuCoin(i,t-TITLE_T);
+    drawCoin(round(m.x),round(m.y),spinMenu(i,m.r),m.r);
+  }
+  if(state===TITLE){textC('BEST '+best,48);if(fl(ticks/60)%2===0)textC('PRESS BUTTON',57);}
+}
+function drawDead(){
+  const blink=fl(ticks/60)%2===0;
+  textC('GAME OVER',4,2,2);textC('SCORE '+score,20);
+  if(!newBest)textC('BEST '+best,28);else if(blink)textC('NEW BEST!',28);
+  textC('LONGEST STREAK '+bestStreak,38);
+  if(blink&&lock<=0)textC('TRY AGAIN',54);
+  drawFx();
+  drawSpill();
+}
+function drawPlay(){
+  const frame=fl(ticks/SUB);
+  if(flash>0&&frame%2===0){rect(0,0,W,H);rect(1,1,W-2,H-2);}
+  for(const c of coins){
+    if(c.state===LIVE)drawCoin(round(c.x),round(c.y),spinPlay(c.seq,c.r),c.r);
+    else if(c.state===MISSED)pset(round(c.x),round(c.y));
+  }
+  if(state===DYING)drawDyingShip();
+  else if(!(grace>0&&frame%4<2))box(PX,fl(py),PW,PH);
+  drawFx();drawParts();drawScore();
+  for(let i=0;i<LIVES;i++){
+    const hx=W-(LIVES-i)*5+1;
+    if(i>=lives)rect(hx,1,3,3);
+    else if(i===lives-1){const n=max(1,Math.ceil(3*(1-misses/MISSES)));box(hx,4-n,3,n);}
+    else box(hx,1,3,3);
+  }
+  drawSpill();
+}
+function draw(){
+  bob=(ticks/60)%(2*PI);
+  ctx.fillStyle='#000';ctx.fillRect(0,0,W,H);ctx.fillStyle='#fff';
+  if(state<=INTRO)drawMenu();else if(state===DEAD)drawDead();else drawPlay();
+}
+
+// ---- input and loop ----
+function press(){down=true;tapped=true;}
+function release(){down=false;}
+document.addEventListener('keydown',e=>{if(e.code==='Space'&&!e.repeat){e.preventDefault();press();}});
+document.addEventListener('keyup',e=>{if(e.code==='Space'){e.preventDefault();release();}});
+addEventListener('blur',release);
+const cv=document.getElementById('c');
+cv.style.touchAction='none';
+cv.addEventListener('pointerdown',e=>{e.preventDefault();cv.setPointerCapture(e.pointerId);press();});
+['pointerup','pointercancel'].forEach(t=>cv.addEventListener(t,release));
+
+function frame(){
+  const d=down||tapped;tapped=false;       // very short taps still count for one frame
+  if(d&&!held)pressed=true;
+  held=d;
+  for(let i=0;i<SUB;i++)update();
+  draw();
+}
+let last=performance.now(),acc=0;
+function loop(now){
+  acc=min(acc+now-last,FRAME*3);last=now;
+  while(acc>=FRAME){frame();acc-=FRAME;}
+  requestAnimationFrame(loop);
+}
+draw();
+requestAnimationFrame(loop);
+</script>
+<!-- Added by tools/release.py to the copy of a game on the public page (site/play/<slug>.html).
+     Shows only the game screen, full size, and hides the prototype's panels and cheats.
+     The page underneath keeps running unchanged; the hidden parts are still there, just not shown. -->
+<style id="zb-play">
+html, body { margin: 0 !important; padding: 0 !important; height: 100% !important; overflow: hidden !important; background: #000 !important; }
+body > :not(#zb-stage) { display: none !important; }
+#zb-stage { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: #000; }
+#zb-stage > canvas { display: block !important; position: static !important; transform: none !important; margin: 0 !important;
+  border: 0 !important; box-shadow: none !important; width: 100% !important; height: 100% !important;
+  object-fit: contain; image-rendering: pixelated; image-rendering: crisp-edges; }
+</style>
+<script>
+(function () {
+  var c = document.querySelector('#c');
+  if (!c) return;
+  var stage = document.createElement('div');
+  stage.id = 'zb-stage';
+  document.body.appendChild(stage);
+  stage.appendChild(c);
+  // Standard ZakkyBoy keys (WASD = D-pad, J = A, K = B, N M , = extra buttons) -> the keys this
+  // prototype listens for. Real key presses never reach the game directly, only the translated ones,
+  // so every game uses the same layout and old keys (e.g. Drift's A/S) can't clash with the D-pad.
+  // Presses sent by the page's on-screen buttons and the screenshot tool are already translated.
+  var KEYMAP = {"KeyJ": {"key": " ", "code": "Space"}};
+  function relay(e) {
+    if (!e.isTrusted) return;           // a translated press: let the game have it
+    e.stopImmediatePropagation();
+    e.preventDefault();                 // also stops keys scrolling the page this is embedded in
+    var to = KEYMAP[e.code];
+    if (!to || e.type === 'keypress' || e.repeat) return;
+    document.dispatchEvent(new KeyboardEvent(e.type, { key: to.key, code: to.code, bubbles: true, cancelable: true }));
+    try { parent.zbLight && parent.zbLight(e.code, e.type === 'keydown'); } catch (_) {}
+  }
+  ['keydown', 'keyup', 'keypress'].forEach(function (t) { addEventListener(t, relay, { capture: true, passive: false }); });
+})();
+</script>
+</body>
+</html>

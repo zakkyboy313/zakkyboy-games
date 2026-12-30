@@ -1,5 +1,5 @@
 {
-  "name": "Gravity Tunnel",
+  "name": "Ruwi Race",
   "version": "1",
   "new_install_prompt_erase": true,
   "builds": [
@@ -7,7 +7,7 @@
       "chipFamily": "ESP32-C3",
       "parts": [
         {
-          "path": "gravity-tunnel.bin",
+          "path": "ruwi-race.bin",
           "offset": 0
         }
       ]

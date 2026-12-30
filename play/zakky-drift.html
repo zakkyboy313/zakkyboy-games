@@ -530,7 +530,7 @@ function genSpawn(){var side=Math.floor(Math.random()*4),m=8,x,y;if(side===0){x=
 function die(){
   var ex=gameMode===0?Math.max(0,Math.min(W-1,Math.round(pl.x))):pl.x;
   var ey=gameMode===0?Math.max(0,Math.min(H-1,Math.round(pl.y))):pl.y;
-  exps.push(mkExp(ex,ey));flash=220;hi[gameMode]=Math.max(hi[gameMode],score);mode='dead';
+  exps.push(mkExp(ex,ey));flash=220;hi[gameMode]=Math.max(hi[gameMode],score);mode='dead';deadAt=performance.now();
 }
 function start(){
   skidL=[];skidR=[];enemies=[];obstacles=[];exps=[];flash=0;survMs=0;score=0;spawnT=0;obstT=0;pendSpawn=null;trackIdx=0;turboEngaged=false;turboTxt=0;
@@ -541,8 +541,23 @@ function start(){
 }
 
 // --- Input ---
-function onL(){kL=true;if(mode!=='play')start();}
-function onR(){kR=true;if(mode!=='play')start();}
+// On the menu B cycles the modes and A starts the chosen one. After a crash A retries and B
+// returns to the menu, with a short lock so a held steering button doesn't skip the score.
+var deadAt=0;
+function onL(){
+  if(kL) return; // key repeat
+  kL=true;
+  if(mode==='menu') menuSel=(menuSel+1)%3;
+  else if(mode==='dead'){ if(performance.now()-deadAt>500) mode='menu'; }
+  else if(mode!=='play') start();
+}
+function onR(){
+  if(kR) return;
+  kR=true;
+  if(mode==='menu'){ gameMode=menuSel; setTabs(); start(); }
+  else if(mode==='dead'){ if(performance.now()-deadAt>500) start(); }
+  else if(mode!=='play') start();
+}
 document.addEventListener('keydown',function(e){if(e.key==='s'||e.key==='S')onL();if(e.key==='a'||e.key==='A')onR();});
 document.addEventListener('keyup',function(e){if(e.key==='s'||e.key==='S')kL=false;if(e.key==='a'||e.key==='A')kR=false;});
 document.getElementById('bL').addEventListener('mousedown',function(e){e.preventDefault();onL();});
@@ -637,7 +652,7 @@ function loop(now){
         } else break;
       }
       var td=closTrk(pl.x,pl.y);
-      if(td>V.TW/2+cr&&mode==='play'){exps.push(mkExp(pl.x,pl.y));flash=250;hi[2]=Math.max(hi[2],score);mode='dead';}
+      if(td>V.TW/2+cr&&mode==='play'){exps.push(mkExp(pl.x,pl.y));flash=250;hi[2]=Math.max(hi[2],score);mode='dead';deadAt=performance.now();}
     }
 
     for(var i=0;i<exps.length;i++){exps[i].age+=dT;for(var j=0;j<exps[i].pts.length;j++){exps[i].pts[j].x+=exps[i].pts[j].vx*dT*0.05;exps[i].pts[j].y+=exps[i].pts[j].vy*dT*0.05;}}
@@ -750,7 +765,7 @@ function loop(now){
       var sc=gameMode===1?'GATES '+gateScore:'SCORE '+score;
       dtxt(sc,Math.round((W-tw(sc))/2),18);
       if(score>=hi[gameMode]&&score>0) dtxt('NEW HI!',Math.round((W-tw('NEW HI!'))/2),28);
-      if(Math.floor(now/600)%2===0) dtxt('HOLD A OR S',Math.round((W-tw('HOLD A OR S'))/2),48);
+      if(Math.floor(now/600)%2===0) dtxt('A:RETRY  B:MENU',Math.round((W-tw('A:RETRY  B:MENU'))/2),48);
     } else {
       ctx.fillStyle='white'; ctx.fillRect(0,0,W,H);
     }

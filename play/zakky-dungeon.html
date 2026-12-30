@@ -1,0 +1,499 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ZAKKY DUNGEON</title>
+</head>
+<body>
+<canvas id="c" width="128" height="64"></canvas>
+<script>
+// Browser version of ZakkyDungeon.ino (the final sketch). Same rules, timings and drawing.
+const W=128,H=64,CW=14,CH=18,GAP=4,GRID_X=17,GRID_Y=12,MENU_X=52,MENU_W=34,MENU_LINE_H=9,WX=90,WY=12,DECK_X=0,DECK_Y=43,DECK_W=7,DECK_H=10,HP_MAX=20;
+const i_=Math.trunc,max=Math.max,min=Math.min;
+let millis=()=>i_(performance.now()),random=n=>i_(Math.random()*n);
+const store={get(){try{return JSON.parse(localStorage.getItem('zakkydungeon_scores'))||[];}catch(_){return [];}},set(v){try{localStorage.setItem('zakkydungeon_scores',JSON.stringify(v));}catch(_){}}};
+const gridX=i=>GRID_X+(i%2)*(CW+GAP),gridY=i=>GRID_Y+i_(i/2)*(CH+GAP);
+
+// ---- screen ----
+const buf=new Uint8Array(W*H),out=new Uint8Array(W*H);
+let inverted=false,dirty=true;
+const pset=(x,y,c)=>{if(x>=0&&x<W&&y>=0&&y<H)buf[y*W+x]=c;};
+const fill=(x,y,w,h,c)=>{for(let j=0;j<h;j++)for(let i=0;i<w;i++)pset(x+i,y+j,c);};
+const hline=(x0,x1,y,c=1)=>fill(x0,y,x1-x0+1,1,c);
+const rect=(x,y,w,h)=>{fill(x,y,w,1,1);fill(x,y+h-1,w,1,1);fill(x,y,1,h,1);fill(x+w-1,y,1,h,1);};
+const clear=()=>buf.fill(0),show=()=>{out.set(buf);dirty=true;},invert=v=>{if(v!==inverted){inverted=v;dirty=true;}};
+
+const FONT={A:'65755',B:'65656',C:'74447',D:'65556',E:'74647',F:'74644',G:'74557',H:'55755',I:'72227',J:'31152',K:'56655',L:'44447',M:'57555',N:'57755',O:'75557',P:'65644',Q:'65561',R:'65655',S:'74717',T:'72222',U:'55557',V:'55552',W:'55575',X:'55255',Y:'55722',Z:'71247',
+0:'75557',1:'26227',2:'71347',3:'71317',4:'55711',5:'74717',6:'34757',7:'71122',8:'75757',9:'75716','-':'00700','.':'00002',',':'00022',':':'02020','!':'22202','/':'11244','>':'42124','<':'12421','=':'07070','+':'02720','(':'24442',')':'42224',' ':'00000','?':'02202',"'":'02000'};
+function glyph(x,y,ch,white=true){
+  const g=FONT[ch]||FONT[' '];
+  for(let r=0;r<5;r++)for(let c=0;c<3;c++)if(+g[r]&(4>>c))pset(x+c,y+r,white?1:0);
+}
+function text(x,y,s,white=true){for(const ch of String(s)){glyph(x,y,ch,white);x+=4;}}
+const textW=s=>{s=String(s);return s.length?s.length*4-1:0;};
+const textC=(y,s)=>text(i_((W-textW(s))/2),y,s);
+
+const SUIT={
+H:['011000110','122101221','122212221','122222221','012222210','001222100','000121000','000010000'],
+D:['000010000','000121000','001222100','012222210','122222221','012222210','001222100','000121000','000010000'],
+S:['000010000','000111000','001111100','011111110','111111111','111111111','011000110','000111000','001111100'],
+C:['000111000','001111100','001111100','110111011','111000111','111000111','011111110','000111000','001111100']};
+function drawSuit(s,x,y,onFace){
+  SUIT[s].forEach((row,r)=>{for(let c=0;c<9;c++){const v=+row[c];if(v)pset(x+c,y+r,onFace&&v===1?0:1);}});
+}
+const rankStr=v=>({11:'J',12:'Q',13:'K',14:'A'})[v]||String(v);
+function cardFace(x,y,card){
+  fill(x,y,CW,CH,1);
+  const r=rankStr(card.val);
+  if(r.length===2){glyph(x+1,y+2,'1',false);glyph(x+5,y+2,'0',false);}else glyph(x+2,y+2,r,false);
+  drawSuit(card.suit,x+i_((CW-9)/2),y+CH/2-2,true);
+}
+function cardBack(x,y,w=CW,h=CH){
+  if(w<=0||h<=0)return;
+  fill(x,y,w,h,1);
+  if(w>2&&h>2)fill(x+1,y+1,w-2,h-2,0);
+  if(w>4&&h>4)for(let r=0;r<h-2;r++)for(let c=0;c<w-2;c++)if((r+c)%3===0)pset(x+1+c,y+1+r,1);
+}
+const cardEmpty=(x,y)=>rect(x,y,CW,CH);
+function dashedRect(x,y,w,h){
+  for(let i=0;i<w;i++)if(i%4<2){pset(x+i,y,1);pset(x+i,y+h-1,1);}
+  for(let i=0;i<h;i++)if(i%4<2){pset(x,y+i,1);pset(x+w-1,y+i,1);}
+}
+
+// ---- game ----
+const MAX_KILLS=13,MAX_SCORES=8;
+const NO_CARD=()=>({suit:'S',val:0,valid:false});
+let deck=[],deckTop=0,room=[NO_CARD(),NO_CARD(),NO_CARD(),NO_CARD()],roomValid=[false,false,false,false];
+let weapon=null,hasWeapon=false,weaponLastKill=-1,killStack=[],animCard=null;
+let playerHp=HP_MAX,potionUsed=false,lastRan=false,roomActedOn=false,gameOver=false,gameWon=false,lastFinalPotionVal=0,currentScore=0;
+const isMonster=s=>s==='S'||s==='C';
+const roomLeft=()=>room.filter(c=>c.valid).length;
+function initGame(){
+  deck=[];
+  for(const s of 'SHDC')for(let v=2;v<=14;v++)if(!((s==='H'||s==='D')&&v>=11))deck.push({suit:s,val:v,valid:true});
+  for(let i=deck.length-1;i>0;i--){const j=random(i+1),t=deck[i];deck[i]=deck[j];deck[j]=t;}
+  deckTop=0;playerHp=HP_MAX;hasWeapon=false;weaponLastKill=-1;killStack=[];
+  potionUsed=lastRan=roomActedOn=gameOver=gameWon=false;lastFinalPotionVal=0;
+  for(let i=0;i<4;i++){room[i].valid=false;roomValid[i]=false;}
+}
+const cardsLeft=()=>deck.length-deckTop+roomLeft();
+function dealRoom(fresh){
+  potionUsed=false;roomActedOn=false;
+  for(let i=0;i<4;i++){
+    if(!fresh&&room[i].valid)continue;
+    if(deckTop<deck.length){room[i]={...deck[deckTop++],valid:true};roomValid[i]=false;}
+    else if(fresh){room[i].valid=false;roomValid[i]=false;}
+  }
+}
+function useCard(i){room[i].valid=false;roomActedOn=true;lastRan=false;}
+function hurt(d){playerHp=max(0,playerHp-d);if(playerHp<=0)gameOver=true;}
+function fightCard(i){
+  const v=room[i].val;let d=v;
+  if(hasWeapon&&!(weaponLastKill>=0&&v>=weaponLastKill)){d=max(0,v-weapon.val);weaponLastKill=v;}
+  useCard(i);hurt(d);
+}
+function runRoom(){
+  deck=deck.slice(deckTop);deckTop=0;              // drop the cards already dealt
+  for(const c of room)if(c.valid){deck.push({...c});c.valid=false;}   // the room goes to the bottom
+  lastRan=true;roomActedOn=true;
+}
+function checkWin(){
+  if(deckTop<deck.length)return;
+  const left=room.filter(c=>c.valid);
+  if(left.some(c=>isMonster(c.suit)))return;
+  if(left.length){lastFinalPotionVal=left.length===1&&left[0].suit==='H'?left[0].val:0;for(const c of room)c.valid=false;}
+  gameWon=gameOver=true;
+}
+const monstersLeft=()=>deck.slice(deckTop).concat(room.filter(c=>c.valid)).filter(c=>isMonster(c.suit));
+function calcScore(){currentScore=gameWon?playerHp+lastFinalPotionVal:-monstersLeft().reduce((t,c)=>t+c.val,0);}
+
+// ---- menu, cursor, HUD ----
+const TITLE=0,RULES=1,PLAYING=2,GAMEOVER=3,NAMEENTRY=4,SCOREBOARD=5;
+let gameState=TITLE,titleMenuSel=0,gameOverSel=0,rulesPage=0,menuSel=0,gameOverMsgIdx=0,cursorIdx=0,menuItems=[],msgText='';
+const getAction=i=>{const s=room[i].suit;return !room[i].valid?null:isMonster(s)?'FIGHT':s==='D'?'EQUIP':potionUsed?'DISCARD':'DRINK';};
+function buildMenu(){
+  menuItems=[];
+  const canRun=!lastRan&&!roomActedOn&&deckTop<deck.length,a=getAction(cursorIdx);
+  if(a){
+    if(a!=='DISCARD'||!room.some((c,i)=>i!==cursorIdx&&c.valid&&getAction(i)!=='DISCARD'))menuItems.push(a);
+  }
+  menuItems.push('NEXT','PREV');
+  if(canRun)menuItems.push('RUN');
+  if(a==='FIGHT'&&hasWeapon)menuItems.push('PUNCH');
+}
+function drawMenu(){
+  buildMenu();
+  const n=menuItems.length,mh=MENU_LINE_H*n,my=GRID_Y+i_((2*CH+GAP)/2)-i_(mh/2);
+  rect(MENU_X-1,my-1,MENU_W+2,mh+2);
+  menuItems.forEach((m,i)=>{
+    const y=my+i*MENU_LINE_H,sel=i===menuSel;
+    if(sel)fill(MENU_X,y,MENU_W,MENU_LINE_H-1,1);
+    text(MENU_X+2,y+2,m,!sel);
+  });
+}
+function moveCursor(d){for(let t=0;t<4;t++){cursorIdx=(cursorIdx+d)%4;if(room[cursorIdx].valid)return;}}
+function nextValidCursor(){for(let t=0;t<4;t++){if(room[cursorIdx].valid)return;cursorIdx=(cursorIdx+1)%4;}}
+function drawCursor(){if(i_(millis()/500)%2===0)rect(gridX(cursorIdx)-1,gridY(cursorIdx)-1,CW+2,CH+2);}
+function drawMessage(){
+  if(!msgText)return;
+  fill(16,0,112,9,0);rect(16,0,112,9);
+  text(max(17,16+i_((112-textW(msgText))/2)),2,msgText);
+}
+function drawHUD(){
+  pset(2,29,1);pset(2,30,1);hline(0,4,31);pset(2,32,1);hline(1,2,33);
+  text(7,29,hasWeapon?rankStr(weapon.val):'--');
+  pset(1,36,1);pset(3,36,1);hline(0,4,37);hline(0,4,38);hline(1,3,39);pset(2,40,1);
+  text(7,36,playerHp);
+  rect(0,DECK_Y,5,5);text(7,DECK_Y,cardsLeft());
+}
+function drawWeaponSlot(){
+  if(!hasWeapon){dashedRect(WX,WY,CW,CH);return;}
+  cardFace(WX,WY,weapon);
+  const pos=i=>[WX+i_(i/5)*(CW+1),WY+CH/2+(i%5)*4];
+  killStack.forEach((k,i)=>{const [x,y]=pos(i);cardFace(x,y,k);hline(x,x+CW-1,y,0);});
+  if(killStack.length){const [x,y]=pos(killStack.length-1);text(x+CW+2,y+CH-6,killStack.length);}
+}
+function drawRoomCards(skip=-1){
+  for(let i=0;i<4;i++)if(i!==skip){if(roomValid[i])cardFace(gridX(i),gridY(i),room[i]);else cardEmpty(gridX(i),gridY(i));}
+}
+
+// ---- animations ----
+let anim=null,phase=0,phaseStart=0,animIdx=0,slots=[];
+const easeIn=t=>i_(t*t*t/65025);
+function begin(f,i=0){anim=f;animIdx=i;phase=0;phaseStart=millis();}
+function nextPhase(now){phase++;phaseStart=now;}
+function done(){anim=null;phase=0;show();return true;}
+function startDeal(){
+  begin(tickDeal);slots=[];
+  for(let i=0;i<4;i++)if(room[i].valid&&!roomValid[i])slots.push({i,flipped:false,x:gridX(i),y:gridY(i),start:phaseStart+slots.length*120});
+}
+function tickDeal(){
+  const now=millis();let all=true;
+  clear();drawHUD();drawWeaponSlot();drawRoomCards();
+  if(phase===0){
+    const sx=DECK_X+i_(DECK_W/2),sy=DECK_Y+i_(DECK_H/2);
+    for(const s of slots){
+      if(now<s.start){all=false;continue;}
+      const e=now-s.start;
+      if(e>=300){cardBack(s.x,s.y);continue;}
+      all=false;
+      const ex=easeIn(i_(e*255/300)),w=max(2,2+i_((CW-2)*ex/255)),h=max(2,2+i_((CH-2)*ex/255));
+      cardBack(sx+i_((s.x-sx)*ex/255)-i_(w/2),sy+i_((s.y-sy)*ex/255)-i_(h/2),w,h);
+    }
+    if(all){nextPhase(now);for(const s of slots)s.start=now+s.i*120;}
+  }else{
+    for(const s of slots){
+      if(now<s.start){all=false;cardBack(s.x,s.y);continue;}
+      if(s.flipped){roomValid[s.i]=true;continue;}
+      const e=now-s.start;
+      if(e>=200){s.flipped=true;roomValid[s.i]=true;continue;}
+      all=false;
+      const t=i_(e*255/200);
+      if(t<128){const w=max(1,CW-i_(CW*t/128));cardBack(s.x+i_((CW-w)/2),s.y,w,CH);}
+      else{const w=max(1,i_(CW*(t-128)*2/255));fill(s.x+i_((CW-w)/2),s.y,w,CH,1);}
+    }
+    if(all)return done();
+  }
+  show();return false;
+}
+function startFlyOut(idx){begin(tickFlyOut);slots=idx.map((i,n)=>({x:gridX(i),y:gridY(i),start:phaseStart+n*80}));}
+function tickFlyOut(){
+  const now=millis();let all=true;
+  clear();drawHUD();drawWeaponSlot();drawRoomCards();
+  for(const s of slots){
+    if(now<s.start){all=false;continue;}
+    const e=now-s.start;
+    if(e>=250)continue;
+    all=false;
+    const ex=easeIn(i_(e*255/250));
+    cardBack(s.x+i_((DECK_X-s.x)*ex/255),s.y+i_((DECK_Y-s.y)*ex/255),max(1,CW-i_(CW*ex/255)),max(1,CH-i_(CH*ex/255)));
+  }
+  show();
+  return all?done():false;
+}
+function tickTear(){
+  const now=millis(),e=now-phaseStart,x=gridX(animIdx),y=gridY(animIdx),mid=y+CH/2;
+  clear();drawHUD();drawWeaponSlot();drawRoomCards(animIdx);
+  if(phase<2){
+    cardFace(x,y,animCard);
+    const n=phase===0?min(i_(e*(CW+16)/120),CW+16):CW+17;
+    for(let i=0;i<n;i++)pset(x-8+i,mid-3+i_(i*6/(CW+16)),0);
+    if(e>=(phase===0?120:80))nextPhase(now);
+  }else if(phase===2){
+    invert(e<60);
+    if(e>=60)nextPhase(now);
+  }else{
+    const off=i_(easeIn(min(i_(e*255/220),255))*(CH+8)/255),q=i_(off/4);
+    fill(x-q,y-off,CW,CH/2,1);fill(x+q,y+CH/2+off,CW,CH/2,1);
+    if(e>=220)return done();
+  }
+  show();return false;
+}
+function tickPotion(){
+  const now=millis(),e=now-phaseStart,x=gridX(animIdx),y=gridY(animIdx);
+  clear();drawHUD();drawWeaponSlot();drawRoomCards(animIdx);
+  if(phase===0){
+    const t=min(i_(e*255/100),255),w=CW+i_(i_(CW*t/4)/255),h=CH+i_(i_(CH*t/4)/255);
+    cardFace(x-i_((w-CW)/2),y-i_((h-CH)/2),animCard);
+    if(e>=100)nextPhase(now);
+  }else if(phase===1){
+    invert(e<50);
+    if(e>=50)nextPhase(now);
+  }else{
+    drawSuit('H',x+i_((CW-9)/2),y+CH/2-2-i_(8*min(i_(e*255/300),255)/255),false);
+    if(e>=300)return done();
+  }
+  show();return false;
+}
+function tickSpin(){
+  const now=millis(),e=now-phaseStart;
+  clear();drawHUD();
+  if(phase===0){
+    const ease=easeIn(min(i_(e*255/480),255)),sx=gridX(animIdx)+CW/2,sy=gridY(animIdx)+CH/2;
+    const px=sx+i_((WX+CW/2-sx)*ease/255),py=sy+i_((WY+CH/2-sy)*ease/255);
+    drawRoomCards(animIdx);
+    const a=i_(e*720/480)%360,q=i_((a%90)*255/90),sw=max(1,i_(CW*(i_(a/90)%2?q:255-q)/255));
+    fill(px-i_(sw/2),py-CH/2,sw,CH,1);
+    show();
+    if(e>=480)nextPhase(now);
+    return false;
+  }
+  drawWeaponSlot();drawRoomCards();
+  invert(e<80);
+  if(e>=80)return done();
+  show();return false;
+}
+
+// ---- screens ----
+let scores=store.get().slice(0,MAX_SCORES),scoreboardSel=0;
+function addScore(name,score){
+  if(scores.length<MAX_SCORES)scores.push({name:'',score:0});
+  let pos=scores.length-1;                       // a full table always gives up its last place
+  while(pos>0&&scores[pos-1].score<score){scores[pos]=scores[pos-1];pos--;}
+  scores[pos]={name,score};store.set(scores);
+}
+const NAME_CHARS='ABCDEFGHIJKLMNOPQRSTUVWXYZ<';
+let nameEntry='',nameCharSel=0,nameConfirming=false,nameConfirmSel=0;
+function drawNameEntry(){
+  clear();
+  text(0,1,gameWon?'CLEAR!':'DEAD.');hline(0,127,8);text(0,11,'SCORE:'+currentScore);
+  for(let i=0;i<3;i++){const x=39+i*18;rect(x,20,14,10);if(i<nameEntry.length)glyph(x+5,22,nameEntry[i]);}
+  hline(0,127,32);
+  if(nameConfirming){
+    textC(36,'CONFIRM?');
+    if(nameConfirmSel===0)fill(20,44,24,9,1);
+    if(nameConfirmSel===1)fill(84,44,20,9,1);
+    text(24,46,'YES',nameConfirmSel!==0);text(87,46,'NO',nameConfirmSel!==1);
+    textC(57,'A=TOGGLE S=OK');
+  }else{
+    for(let i=0;i<9;i++){
+      const ch=NAME_CHARS[(nameCharSel-4+i+27)%27],x=32+i*8;
+      if(i===4)fill(x-1,34,8,9,1);
+      glyph(x+1,36,ch,i!==4);
+    }
+    textC(46,NAME_CHARS[nameCharSel]==='<'?'< = DELETE':'A=CYCLE S=PICK');
+    hline(0,127,53);textC(57,'A=CYCLE  S=PICK');
+  }
+  show();
+}
+function drawScoreboard(){
+  clear();text(0,1,'HIGH SCORES');hline(0,127,8);
+  const top=max(0,min(scoreboardSel-2,scores.length-5));
+  for(let i=0;i<5&&top+i<scores.length;i++){
+    const s=scores[top+i],y=11+i*8,sel=top+i===scoreboardSel;
+    if(sel)fill(0,y-1,128,7,1);
+    text(2,y,s.name,!sel);text(127-textW(s.score),y,s.score,!sel);
+  }
+  hline(0,127,56);textC(58,'A=SCROLL S=EXIT');show();
+}
+const TITLE_BMP='000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000400000000000000000007ff060f9df3fc780000000007fe0f0718e31c70000000000c1e3f8730e61c7000000000083c7fc760ec1c70000000000078ffe7e0fc1ef00000000000f0ffe7e0fe0fe00000000001e0fbe7f0ff07c00000000003c0fbe778e70380000000000782f5c738e78380000000000f8604073ce3c380000000001ffc0e0f1ef1e3c000000000000000000000000000000006000000000000000000000007fe3dfe78f9fce778f0000007ff18ef31f9fdffbc70000001c798cf3388c7ffbe70000001c3b8cfb700c3ffbe70000003c3b8cff700f9ff9f7000000383b8cff71cf9ff9fb800000383b8cef71cc0ff1ff800000387b9cc779cc07e1df80000078739cc73fcc63c1cf80000070f3f9e31fdfe181c780000071e1e00000000081c7c00000ffc0000000000001e3c00000ff8000000000000071c00001fc0000000000000000e00007c00000000000000000200000000000000000000000000000000000000000000000000';   // rows 0-43 of the logo, 12 bytes a row (columns 16-111)
+function drawTitle(){
+  clear();
+  for(let k=0;k<TITLE_BMP.length/2;k++){
+    const b=parseInt(TITLE_BMP.substr(k*2,2),16);
+    for(let j=0;j<8;j++)if(b&(128>>j))pset(16+(k%12)*8+j,i_(k/12),1);
+  }
+  const mw=textW('START')+4,mx=i_((128-mw)/2);
+  ['START','RULES'].forEach((o,i)=>{
+    const my=48+i*8,sel=i===titleMenuSel;
+    if(sel)fill(mx,my-1,mw,7,1);
+    text(mx+i_((mw-textW(o))/2),my,o,!sel);
+  });
+  show();
+}
+const RULES_TXT=[
+['ROOM: 4 CARDS.','3 MUST BE USED','TO MOVE ON.','(CLUBS+SPADES)','= MONSTERS.','DIAMONDS=WEAPONS'],
+['HEARTS=POTIONS.','RED FACE CARDS','NOT INCLUDED.'],
+['NO WEAPON: TAKE','FULL DAMAGE.','WEAPON: IF WPN>=','MONSTER=NO DMG.','ELSE DIFFERENCE.'],
+['WEAPON RULE: EACH','KILL WEAKER THAN','LAST. IF NOT,','FIGHT BAREHANDED.'],
+['POTIONS: 1 PER','ROOM. MAX HP=20.','EXTRA=DISCARD.'],
+['RUN: ALL 4 CARDS','TO DECK BOTTOM.','CANNOT RUN AFTER','USING A CARD.'],
+['WIN: CLEAR ALL','CARDS.','LOSE: HP=0.','','GOOD LUCK.']];
+function drawRules(){
+  clear();
+  const ps=(rulesPage+1)+'/'+RULES_TXT.length;
+  text(0,1,'RULES');text(128-textW(ps),1,ps);hline(0,127,8);
+  RULES_TXT[rulesPage].forEach((l,i)=>text(0,10+i*7,l));
+  hline(0,127,53);textC(57,rulesPage===RULES_TXT.length-1?'A=PREV S=BACK':'A=NEXT S=BACK');show();
+}
+const WIN_MSGS=[['CONGRATULATIONS, I SUPPOSE','YOU WANT SOME KIND OF MEDAL?'],['WELL DONE SIRE,','MAY I HOLD YOUR BLADE?'],['THEY WILL SING TALES OF','THIS DAY.. FOR NOW.'],['YOU WON, BUT HOW MANY','HAD TO LOSE?..'],['VERY GOOD, A SCOUNDREL','YOU CERTAINLY ARE NOT!']];
+const LOSE_MSGS=[['YOUR NAME WILL LIVE ON..','ON THE SCOREBOARD.'],['OH FOOLISH LOSER, WHY DID','YOU ENTER THE DUNGEON?'],['THEY TOLD YOU NOT TO COME.','YOU DID NOT LISTEN..'],['THE MONSTERS WERE STRONGER','THAN YOU..'],["YOU'LL BE BACK..",'THEY ALWAYS ARE.'],['DID YOU EVEN TRY?',''],['A NEGATIVE SCORE IS STILL','A SCORE. RIGHT?'],["DON'T KICK YOURSELF,","YOU'RE ALREADY DOWN."]];
+function drawGameOver(){
+  clear();
+  textC(0,gameWon?'YOU BEAT THE DUNGEON!':'YOU HAVE BEEN SLAIN!');
+  textC(8,(gameWon?0:monstersLeft().length)+' ENEMIES LEFT');
+  textC(16,'SCORE: '+currentScore);hline(0,127,24);
+  const m=(gameWon?WIN_MSGS:LOSE_MSGS)[gameOverMsgIdx];
+  textC(27,m[0]);textC(35,m[1]);hline(0,127,44);
+  ['NAME','QUIT'].forEach((o,i)=>{
+    const w=textW(o),x=(i?96:32)-i_(w/2),sel=gameOverSel===i;
+    if(sel)fill(x-2,46,w+4,9,1);
+    text(x,48,o,!sel);
+  });
+  textC(58,'A=TOGGLE S=SELECT');show();
+}
+function drawPlay(){clear();drawHUD();drawRoomCards();drawWeaponSlot();drawCursor();drawMenu();drawMessage();show();}
+
+// ---- flow ----
+function afterAction(){
+  if(!gameOver)checkWin();
+  if(gameOver){
+    calcScore();gameOverSel=0;gameOverMsgIdx=random((gameWon?WIN_MSGS:LOSE_MSGS).length);
+    gameState=GAMEOVER;drawGameOver();return;
+  }
+  for(let i=0;i<4;i++)if(!room[i].valid)roomValid[i]=false;
+  nextValidCursor();
+  if(roomLeft()<=1&&deckTop<deck.length){dealRoom(roomLeft()!==1);startDeal();}
+  else{menuSel=0;drawPlay();}
+}
+function doAction(){
+  const item=menuItems[menuSel],i=cursorIdx;
+  if(item==='NEXT'||item==='PREV'){moveCursor(item==='NEXT'?1:3);menuSel=0;drawPlay();return;}
+  if(item==='RUN'){
+    const idx=[0,1,2,3].filter(k=>room[k].valid);
+    idx.forEach(k=>{roomValid[k]=false;});
+    runRoom();msgText='YOU FLEE TO ANOTHER ROOM';startFlyOut(idx);return;
+  }
+  if(!item)return;
+  const c=animCard={...room[i]},name=rankStr(c.val)+' OF '+{S:'SPADES',H:'HEARTS',D:'DIAMONDS',C:'CLUBS'}[c.suit];
+  if(item==='FIGHT'){
+    const armed=hasWeapon&&(weaponLastKill<0||c.val<weaponLastKill);
+    fightCard(i);
+    if(armed&&killStack.length<MAX_KILLS)killStack.push(c);
+    msgText=name+(armed?' SLAIN':' BAREHANDED');begin(tickTear,i);
+  }else if(item==='PUNCH'){useCard(i);hurt(c.val);msgText=name+' PUNCHED';begin(tickTear,i);}
+  else if(item==='EQUIP'){weapon=c;hasWeapon=true;weaponLastKill=-1;killStack=[];useCard(i);msgText=name+' EQUIPPED';begin(tickSpin,i);}
+  else if(item==='DRINK'){playerHp=min(HP_MAX,playerHp+c.val);potionUsed=true;useCard(i);msgText='POTION HEALS '+c.val+'HP';begin(tickPotion,i);}
+  else if(item==='DISCARD'){roomValid[i]=false;useCard(i);msgText=c.suit==='H'?'SPARE POTION DISCARDED':'CARD DISCARDED';startFlyOut([i]);}
+}
+function startGame(){initGame();msgText='';gameState=PLAYING;cursorIdx=0;menuSel=0;dealRoom(true);startDeal();}
+function cycle(){                                 // A
+  if(gameState===TITLE){titleMenuSel=(titleMenuSel+1)%2;drawTitle();}
+  else if(gameState===RULES){rulesPage=(rulesPage+1)%RULES_TXT.length;drawRules();}
+  else if(gameState===GAMEOVER){gameOverSel=(gameOverSel+1)%2;drawGameOver();}
+  else if(gameState===NAMEENTRY){if(nameConfirming)nameConfirmSel=(nameConfirmSel+1)%2;else nameCharSel=(nameCharSel+1)%27;drawNameEntry();}
+  else if(gameState===SCOREBOARD)scrollScores();
+  else{menuSel=(menuSel+1)%max(1,menuItems.length);drawPlay();}
+}
+function scrollScores(){if(scores.length)scoreboardSel=(scoreboardSel+1)%scores.length;drawScoreboard();}
+function confirm_(){                              // B
+  if(gameState===TITLE){if(titleMenuSel===0)startGame();else{rulesPage=0;gameState=RULES;drawRules();}}
+  else if(gameState===RULES||gameState===SCOREBOARD){gameState=TITLE;drawTitle();}
+  else if(gameState===GAMEOVER){
+    if(gameOverSel===0){nameEntry='';nameCharSel=0;nameConfirming=false;gameState=NAMEENTRY;drawNameEntry();}
+    else{gameState=TITLE;drawTitle();}
+  }else if(gameState===NAMEENTRY){
+    if(nameConfirming){
+      if(nameConfirmSel===0){addScore(nameEntry,currentScore);scoreboardSel=0;gameState=SCOREBOARD;drawScoreboard();return;}
+      nameConfirming=false;nameEntry=nameEntry.slice(0,-1);
+    }else if(nameCharSel===26)nameEntry=nameEntry.slice(0,-1);
+    else if(nameEntry.length<3){nameEntry+=NAME_CHARS[nameCharSel];if(nameEntry.length===3){nameConfirming=true;nameConfirmSel=0;}}
+    drawNameEntry();
+  }else doAction();
+}
+
+// ---- buttons and loop ----
+const button=()=>({last:false,pressed:false,held:false,fired:false,downAt:0,repeat:0});
+const btnA=button(),btnB=button();
+function updateButton(b,cur){                     // a tap counts when it's let go within 0.4 s
+  const now=millis();
+  b.pressed=b.held=false;
+  if(cur&&!b.last){b.downAt=now;b.fired=false;}
+  else if(cur){
+    if(!b.fired&&now-b.downAt>400){b.held=b.fired=true;b.repeat=now;}
+    else if(b.fired&&now-b.repeat>100){b.held=true;b.repeat=now;}
+  }else if(b.last&&now-b.downAt<400)b.pressed=true;
+  b.last=cur;
+}
+let lastDraw=0;
+function step(a,b){
+  updateButton(btnA,a);updateButton(btnB,b);
+  if(anim){
+    if(anim()){for(let i=0;i<4;i++)if(!room[i].valid)roomValid[i]=false;afterAction();}
+    return;
+  }
+  if(btnA.pressed)cycle();
+  if(btnA.held&&gameState===SCOREBOARD&&scores.length)scrollScores();
+  if(btnB.pressed)confirm_();
+  if(gameState===PLAYING&&millis()-lastDraw>250){lastDraw=millis();drawPlay();}
+}
+
+const ctx=document.getElementById('c').getContext('2d'),img=ctx.createImageData(W,H);
+let downA=false,downB=false;const taps=[];
+function key(which,v){if(which==='A')downA=v;else downB=v;taps.push([downA,downB]);}
+const KEYS={KeyA:'A',KeyS:'B'};
+document.addEventListener('keydown',e=>{if(KEYS[e.code]&&!e.repeat){e.preventDefault();key(KEYS[e.code],true);}});
+document.addEventListener('keyup',e=>{if(KEYS[e.code]){e.preventDefault();key(KEYS[e.code],false);}});
+addEventListener('blur',()=>{downA=downB=false;btnA.last=btnB.last=false;taps.length=0;});
+function loop(){
+  while(taps.length)step(...taps.shift());        // presses and releases that fell between two frames
+  step(downA,downB);
+  if(dirty){
+    dirty=false;
+    for(let i=0;i<W*H;i++){const v=(out[i]===1)!==inverted?255:0;img.data[i*4]=img.data[i*4+1]=img.data[i*4+2]=v;img.data[i*4+3]=255;}
+    ctx.putImageData(img,0,0);
+  }
+  requestAnimationFrame(loop);
+}
+drawTitle();
+requestAnimationFrame(loop);
+</script>
+<!-- Added by tools/release.py to the copy of a game on the public page (site/play/<slug>.html).
+     Shows only the game screen, full size, and hides the prototype's panels and cheats.
+     The page underneath keeps running unchanged; the hidden parts are still there, just not shown. -->
+<style id="zb-play">
+html, body { margin: 0 !important; padding: 0 !important; height: 100% !important; overflow: hidden !important; background: #000 !important; }
+body > :not(#zb-stage) { display: none !important; }
+#zb-stage { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: #000; }
+#zb-stage > canvas { display: block !important; position: static !important; transform: none !important; margin: 0 !important;
+  border: 0 !important; box-shadow: none !important; width: 100% !important; height: 100% !important;
+  object-fit: contain; image-rendering: pixelated; image-rendering: crisp-edges; }
+</style>
+<script>
+(function () {
+  var c = document.querySelector('#c');
+  if (!c) return;
+  var stage = document.createElement('div');
+  stage.id = 'zb-stage';
+  document.body.appendChild(stage);
+  stage.appendChild(c);
+  // Standard ZakkyBoy keys (WASD = D-pad, J = A, K = B, N M , = extra buttons) -> the keys this
+  // prototype listens for. Real key presses never reach the game directly, only the translated ones,
+  // so every game uses the same layout and old keys (e.g. Drift's A/S) can't clash with the D-pad.
+  // Presses sent by the page's on-screen buttons and the screenshot tool are already translated.
+  var KEYMAP = {"KeyK": {"key": "s", "code": "KeyS"}, "KeyJ": {"key": "a", "code": "KeyA"}};
+  function relay(e) {
+    if (!e.isTrusted) return;           // a translated press: let the game have it
+    e.stopImmediatePropagation();
+    e.preventDefault();                 // also stops keys scrolling the page this is embedded in
+    var to = KEYMAP[e.code];
+    if (!to || e.type === 'keypress' || e.repeat) return;
+    document.dispatchEvent(new KeyboardEvent(e.type, { key: to.key, code: to.code, bubbles: true, cancelable: true }));
+    try { parent.zbLight && parent.zbLight(e.code, e.type === 'keydown'); } catch (_) {}
+  }
+  ['keydown', 'keyup', 'keypress'].forEach(function (t) { addEventListener(t, relay, { capture: true, passive: false }); });
+})();
+</script>
+</body>
+</html>
